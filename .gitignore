@@ -2,3 +2,4 @@
 .adk/
 resultCache
 .vscode
+__pycache__/
