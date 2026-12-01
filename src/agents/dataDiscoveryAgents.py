@@ -119,12 +119,13 @@ def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = N
 
 
 def save_data(data_name: str, data_content: list[dict[str, Any]]) -> dict:
-    """Save the queried data in a standard format for downstream reads.
+    """Save the queried data in a standard format for downstream reads. This method will extend any existing data
+        with index data_name with the new data provided in data_content if cache already exists for it.
 
     Args:
         data_name: Index for the data.
         data_content: List of entries which describe the desired data which was pulled
-            by upstream data discovery.
+            by upstream data discovery. Extends existing data if already exists.
 
     Returns:
         dictionary containing if the operation succeeded and other metadata 
@@ -140,8 +141,17 @@ def save_data(data_name: str, data_content: list[dict[str, Any]]) -> dict:
         file_name = data_name if data_name.endswith(".json") else f"{data_name}.json"
         file_path = os.path.join(cache_dir, file_name)
 
+        final_data_content = data_content
+        try: 
+            with open(file_path, "r", encoding="utf-8") as f:
+                existing_data = json.load(f)
+                if isinstance(existing_data, list):
+                    final_data_content.extend(existing_data)
+        except Exception as e:
+            print(f"No existing data exists for source, creating new file: {str(e)}")
+            
         with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data_content, f, indent=2, ensure_ascii=False)
+            json.dump(final_data_content, f, indent=2, ensure_ascii=False)
 
         return {
             "success": True,
