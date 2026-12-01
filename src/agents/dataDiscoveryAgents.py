@@ -9,6 +9,7 @@ from firecrawl.types import SearchResultWeb
 
 fc = Firecrawl(api_key=str(os.environ.get("FIRECRAWL_API_KEY")))
 
+
 def discover_sources(query: str) -> dict[str, Any]:
     """Search the web to discover relevant wikis, data tables, or API docs. Should be called first.
 
@@ -31,6 +32,7 @@ def discover_sources(query: str) -> dict[str, Any]:
 
     return {"results": res}
 
+
 def map_site_urls(base_url: str, keyword: str) -> dict[str, Any]:
     """Map a website to find specific sub-pages matching a keyword. Use for drilling down into information in a website.
 
@@ -40,6 +42,7 @@ def map_site_urls(base_url: str, keyword: str) -> dict[str, Any]:
     """
     res = fc.map(url=base_url, search=keyword, limit=15)
     return {"urls": res.links if hasattr(res, "links") else res}
+
 
 def scrape_page_data(url: str) -> dict[str, Any]:
     """Scrape clean main-content Markdown from a specific URL. Used to get the main content of the site to read from in markdown format.
@@ -54,6 +57,7 @@ def scrape_page_data(url: str) -> dict[str, Any]:
     # markdown = (doc.markdown or "")[:20000]
     return {"url": url, "markdown": doc}
 
+
 def read_result_cache(range: tuple[int, int], tool_context: ToolContext) -> str:
     """Read from the local file cache. Results of other tool calls will inform if this needs to be called and for which file. Needed for if results from other tool call were too large for current context.
 
@@ -63,66 +67,99 @@ def read_result_cache(range: tuple[int, int], tool_context: ToolContext) -> str:
     """
     return ""
 
-def call_rest_api(
-    url: str,
-    method: str = "GET",
-    headers_json: Optional[str] = None,
-    query_params_json: Optional[str] = None,
-    body_json: Optional[str] = None,
-    timeout_seconds: int = 30,
-) -> dict:
-  """Makes a generic HTTP/REST API request to any specified URL. 
-  Use this tool when you need to fetch data from an external REST API endpoint.
 
-  Args:
-      url: The full target endpoint URL (e.g.,
-        "https://api.example.com/v1/items").
-      method: HTTP method to use, only "GET" or "POST".
-      headers_json: Optional JSON string of HTTP headers (e.g., '{"Accept":
-        "application/json"}').
-      query_params_json: Optional JSON string of URL query parameters.
-      body_json: Optional JSON string representing the request payload for POST.
-      timeout_seconds: Request timeout in seconds (defaults to 30).
+def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
+    body_json: Optional[str] = None, timeout_seconds: int = 30) -> dict:
+    """Makes a generic HTTP/REST API request to any specified URL. 
+    Use this tool when you need to fetch data from an external REST API endpoint.
 
-  Returns:
-      A dictionary containing the HTTP status_code, response headers, and parsed
-      json or text body.
-  """
-  try:
-    headers = json.loads(headers_json) if headers_json else {}
-    params = json.loads(query_params_json) if query_params_json else None
-    json_body = json.loads(body_json) if body_json else None
+    Args:
+        url: The full target endpoint URL (e.g.,
+            "https://api.example.com/v1/items").
+        method: HTTP method to use, only "GET" or "POST".
+        headers_json: Optional JSON string of HTTP headers (e.g., '{"Accept":
+            "application/json"}').
+        query_params_json: Optional JSON string of URL query parameters.
+        body_json: Optional JSON string representing the request payload for POST.
+        timeout_seconds: Request timeout in seconds (defaults to 30).
 
-    if method in ["DELETE", "POST", "PATCH"]:
-       return  {"status_code": "403", "ok": False, "error": "This tool only allows for POST and GET methods"}
+    Returns:
+        A dictionary containing the HTTP status_code, response headers, and parsed
+        json or text body.
+    """
+    try:
+        headers = json.loads(headers_json) if headers_json else {}
+        params = json.loads(query_params_json) if query_params_json else None
+        json_body = json.loads(body_json) if body_json else None
 
-    with httpx.Client(timeout=timeout_seconds) as client:
-      response = client.request(
-          method=method.upper(),
-          url=url,
-          headers=headers,
-          params=params,
-          json=json_body,
-      )
+        if method in ["DELETE", "POST", "PATCH"]:
+            return  {"status_code": "403", "ok": False, "error": "This tool only allows for POST and GET methods"}
+
+        with httpx.Client(timeout=timeout_seconds) as client:
+            response = client.request(
+                method=method.upper(),
+                url=url,
+                headers=headers,
+                params=params,
+                json=json_body,
+            )
+
+        try:
+            response_data = response.json()
+        except ValueError:
+            response_data = response.text
+
+        return {
+            "status_code": response.status_code,
+            "ok": response.is_success,
+            "data": response_data,
+        }
+    except Exception as e:
+        return {"status_code": None, "ok": False, "error": str(e)}
+
+
+def save_data(data_name: str, data_content: list[dict[str, Any]]) -> dict:
+    """Save the queried data in a standard format for downstream reads.
+
+    Args:
+        data_name: Index for the data.
+        data_content: List of entries which describe the desired data which was pulled
+            by upstream data discovery.
+
+    Returns:
+        dictionary containing if the operation succeeded and other metadata 
+    """
+    if not data_content or not data_name:
+        return {"success": False, "error": "both data_name and data_content are required to save data"}
 
     try:
-      response_data = response.json()
-    except ValueError:
-      response_data = response.text
+        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        cache_dir = os.path.join(project_root, "resultCache")
+        os.makedirs(cache_dir, exist_ok=True)
 
-    return {
-        "status_code": response.status_code,
-        "ok": response.is_success,
-        "data": response_data,
-    }
-  except Exception as e:
-    return {"status_code": None, "ok": False, "error": str(e)}
+        file_name = data_name if data_name.endswith(".json") else f"{data_name}.json"
+        file_path = os.path.join(cache_dir, file_name)
+
+        with open(file_path, "w", encoding="utf-8") as f:
+            json.dump(data_content, f, indent=2, ensure_ascii=False)
+
+        return {
+            "success": True,
+            "message": f"Data successfully saved to {file_name}",
+            "file_name": file_name,
+            "file_path": file_path,
+            "entries_saved": len(data_content),
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+    
 
 def get_file_contents(file_ref):
     with open(file_ref, "r", encoding="utf-8") as file:
         return file.read()
 
 # 1. Dedicated sub-agent that ONLY uses google_search - Restriction from ADK, cannot provide google_search built in tool directly
+# no idea why...
 google_search_agent = Agent(
     name="google_search_agent",
     model="gemini-3.5-flash",
@@ -138,5 +175,5 @@ data_discovery_agent = Agent(
     instruction=get_file_contents('src\\prompts\\dataDiscoveryPrompt.txt'),
     sub_agents=[],
     mode="single_turn",
-    tools=[AgentTool(agent=google_search_agent), map_site_urls, scrape_page_data, call_rest_api]
+    tools=[AgentTool(agent=google_search_agent), map_site_urls, scrape_page_data, call_rest_api, save_data]
 )
