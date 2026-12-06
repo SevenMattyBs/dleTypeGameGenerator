@@ -1,37 +1,13 @@
-import os, json, httpx
+import os, json, httpx, duckdb, logging
 from typing import Any, Optional
 from google.adk.agents.llm_agent import Agent
 from google.adk.tools.tool_context import ToolContext
 from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
 from firecrawl import Firecrawl
-from firecrawl.types import SearchResultWeb
+from pympler import asizeof
 
 fc = Firecrawl(api_key=str(os.environ.get("FIRECRAWL_API_KEY")))
-
-
-def discover_sources(query: str) -> dict[str, Any]:
-    """Search the web to discover relevant wikis, data tables, or API docs. Should be called first.
-
-    Args:
-        query: Search query targeting a wiki, dataset, or API (e.g., "Modern Warfare 2 weapons wiki").
-    """
-    res = fc.search(query=query, limit=5, tool_detail="compact")
-    if res.web:
-        for web_result in res.web:
-            if isinstance(web_result, SearchResultWeb):
-                if web_result.description:
-                    web_result.description = web_result.description[:1000] if len(web_result.description) > 1000 else web_result.description
-                if web_result.title:
-                    web_result.title = web_result.title[:1000] if len(web_result.title) > 1000 else web_result.title
-
-    # print('Result from discover_sources with query: {}, {}', str, res)
-
-    # with open("searchOutput.txt", "w", encoding="utf-8") as file:
-    #    file.write(str(res))
-
-    return {"results": res}
-
 
 def map_site_urls(base_url: str, keyword: str) -> dict[str, Any]:
     """Map a website to find specific sub-pages matching a keyword. Use for drilling down into information in a website.
@@ -58,21 +34,44 @@ def scrape_page_data(url: str) -> dict[str, Any]:
     return {"url": url, "markdown": doc}
 
 
-def read_result_cache(range: tuple[int, int], tool_context: ToolContext) -> str:
-    """Read from the local file cache. Results of other tool calls will inform if this needs to be called and for which file. Needed for if results from other tool call were too large for current context.
+def truncate_data_response(response_data, limit=2) -> Any:
+    list_key = None
+    list_response = None
 
-    Args:
-        range: Range of characters to read from the file.
-        tool_context: Contains relevant information for pulling form cache.
-    """
-    return ""
+    # if response is already list, truncate it, else find nested list and assume data is there
+    if isinstance(response_data, list):
+        list_response = response_data
+    if isinstance(response_data, dict):
+        for key, value in response_data.items():
+            if isinstance(value, list):
+                list_response = value
+                list_key = key
 
+    if list_response is None:
+        return response_data, 0
+
+    # Truncate to limit and remove fields which have too much data
+    original_size = len(list_response)
+    if len(list_response) > limit:
+        list_response = list_response[:limit]
+    for result in list_response:
+        if isinstance(result, dict):
+            for key, value in result.items():
+                size = asizeof.asizeof(value)
+                result[key] = f"TRUNCATED - original: {size}B"
+
+    if list_key:
+        response_data[list_key] = list_response
+    else:
+        response_data = list_response
+    
+    return response_data, original_size
 
 def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
-    body_json: Optional[str] = None, timeout_seconds: int = 30) -> dict:
-    """Makes a generic HTTP/REST API request to any specified URL. 
-    Use this tool when you need to fetch data from an external REST API endpoint.
-
+    body_json: Optional[str] = None, ) -> dict:
+    """Makes a generic HTTP/REST API request to any specified URL. Use this tool to fetch truncated data from an external REST API endpoint.
+    Once a valid response is found, continue to caching.
+    
     Args:
         url: The full target endpoint URL (e.g.,
             "https://api.example.com/v1/items").
@@ -82,20 +81,25 @@ def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = N
         query_params_json: Optional JSON string of URL query parameters.
         body_json: Optional JSON string representing the request payload for POST.
         timeout_seconds: Request timeout in seconds (defaults to 30).
-
+    
     Returns:
         A dictionary containing the HTTP status_code, response headers, and parsed
         json or text body.
     """
+    return call_rest_api_unsafe(url, method, headers_json, query_params_json, body_json, True)
+
+def call_rest_api_unsafe(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
+    body_json: Optional[str] = None, truncate_response: bool = False) -> dict:
+   
     try:
         headers = json.loads(headers_json) if headers_json else {}
         params = json.loads(query_params_json) if query_params_json else None
         json_body = json.loads(body_json) if body_json else None
 
-        if method in ["DELETE", "POST", "PATCH"]:
+        if method.upper() in ["DELETE", "POST", "PATCH"]:
             return  {"status_code": "403", "ok": False, "error": "This tool only allows for POST and GET methods"}
 
-        with httpx.Client(timeout=timeout_seconds) as client:
+        with httpx.Client(timeout=30) as client:
             response = client.request(
                 method=method.upper(),
                 url=url,
@@ -107,7 +111,32 @@ def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = N
         try:
             response_data = response.json()
         except ValueError:
-            response_data = response.text
+            try:
+                response_data = json.loads(response.text)
+            except ValueError:
+                return {"status_code": "500", "ok": False, "error": "API did not return valid json response, look elseware."}
+
+        logging.debug(f"call_rest_api: full response: {response_data}")
+
+        # compress response to not blow up context if called from AI
+        if truncate_response:
+            limit = 2
+            response_data, original_size = truncate_data_response(response_data, limit)
+            if original_size > limit:
+                return {
+                    "status_code": response.status_code,
+                    "ok": response.is_success,
+                    "data": response_data,
+                    "truncated": True,
+                    "metadata": f"Result is trunctated to {limit} responses - original size {original_size}, use this as a guide for caching the remaining data."
+                }
+            else: 
+                return {
+                    "status_code": response.status_code,
+                    "ok": response.is_success,
+                    "data": response_data,
+                    "metadata": "Use this as a guide for caching the remaining data."
+                }
 
         return {
             "status_code": response.status_code,
@@ -118,30 +147,50 @@ def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = N
         return {"status_code": None, "ok": False, "error": str(e)}
 
 
-def save_data(data_name: str, data_content: list[dict[str, Any]]) -> dict:
+def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
+    body_json: Optional[str] = None) -> dict:
     """Save the queried data in a standard format for downstream reads. This method will extend any existing data
-        with index data_name with the new data provided in data_content if cache already exists for it.
+        with index cache_name with the new data provided in cache_content if cache already exists for it.
 
     Args:
-        data_name: Index for the data.
-        data_content: List of entries which describe the desired data which was pulled
-            by upstream data discovery. Extends existing data if already exists.
+        cache_name: Index for the data.
+        url: The full target endpoint URL (e.g.,"https://api.example.com/v1/items").
+        result_path: EX: data response = {"status": 200, "data":{"results":[...]}, result_path = "results". Path to the content to cache by periods.
+            Should always include the path that drills down to the actual data, this avoids caching erroneous wrappers in the response. 
+        method: HTTP method to use, only "GET" or "POST".
+        headers_json: Optional JSON string of HTTP headers (e.g., '{"Accept": "application/json"}').
+        query_params_json: Optional JSON string of URL query parameters.
+        body_json: Optional JSON string representing the request payload for POST.
 
     Returns:
         dictionary containing if the operation succeeded and other metadata 
     """
-    if not data_content or not data_name:
-        return {"success": False, "error": "both data_name and data_content are required to save data"}
+    if not cache_name or not url:
+        return {"success": False, "error": "both cache_name and url are required to save data"}
 
     try:
-        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-        cache_dir = os.path.join(project_root, "resultCache")
-        os.makedirs(cache_dir, exist_ok=True)
+        file_path = get_db_path(cache_name)
+        query_result = call_rest_api_unsafe(url, method, headers_json, query_params_json, body_json)
+        
+        # Do not want to initialize DB before we know we have data to store
+        if query_result["ok"] != True:
+            return query_result
+        
+        query_result = query_result["data"]
+        if result_path and result_path != ".":
+            path = result_path.split(".")
+            for path_seg in path:
+                if query_result[path_seg]:
+                    query_result = query_result[path_seg]
+                else:
+                    return {"success": False, "error": f"No data found when following path - {result_path}"}
 
-        file_name = data_name if data_name.endswith(".json") else f"{data_name}.json"
-        file_path = os.path.join(cache_dir, file_name)
+        data_count = len(query_result)
+        logging.debug(f"cache_data: result length {data_count}")
+        final_data_content = query_result
+        if not isinstance(final_data_content, list):
+            final_data_content = [final_data_content]
 
-        final_data_content = data_content
         try: 
             with open(file_path, "r", encoding="utf-8") as f:
                 existing_data = json.load(f)
@@ -155,21 +204,56 @@ def save_data(data_name: str, data_content: list[dict[str, Any]]) -> dict:
 
         return {
             "success": True,
-            "message": f"Data successfully saved to {file_name}",
-            "file_name": file_name,
-            "file_path": file_path,
-            "entries_saved": len(data_content),
+            "message": f"Data successfully saved to cache {cache_name}",
+            "entries_saved": data_count,
         }
-    except Exception as e:
-        return {"success": False, "error": str(e)}
     
+    except Exception as e:
+        logging.error(f"cache_data: error thrown {e}")
+        return {"success": False, "error": str(e)}
+
+
+def get_cache_schema(cache_name: str) -> dict:
+    """After cache has data, but before it can be queried, use this tool to detect cache schema to query against.
+
+    Args:
+        cache_name: Index for the data.
+
+    Returns:
+        dictionary containing schema information
+    """
+    db_path = get_db_path(cache_name)
+
+    with duckdb.connect(db_path) as con:
+        schema = con.execute(f"DESCRIBE {cache_name}").fetchdf()
+    if schema is None:
+        return {"success": False, "error": f"Failed to find cache with name {cache_name}, create and load data into cache with cache_data operation."}
+    return {"success": True, "schema": schema.to_dict(orient="records")}
+
 
 def get_file_contents(file_ref):
     with open(file_ref, "r", encoding="utf-8") as file:
         return file.read()
 
+
+def get_db_path(cache_name: str) -> str:
+    """
+     Creates file cache dir and returns absolute path to the db file.
+    """
+    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    cache_dir = os.path.join(project_root, "resultCache")
+    os.makedirs(cache_dir, exist_ok=True)
+
+    file_name = cache_name if cache_name.endswith(".json") else f"{cache_name}.json"
+    return os.path.join(cache_dir, file_name)
+
+
 # 1. Dedicated sub-agent that ONLY uses google_search - Restriction from ADK, cannot provide google_search built in tool directly
 # no idea why...
+
+# print(get_cache_schema("test_pokemon"))
+# print(call_rest_api("https://dattebayo-api.onrender.com/characters?page=1&limit=5", "GET"))
+
 google_search_agent = Agent(
     name="google_search_agent",
     model="gemini-3.5-flash",
@@ -179,11 +263,11 @@ google_search_agent = Agent(
 )
 
 data_discovery_agent = Agent(
-    model='gemini-3.5-flash',
+    model='gemini-3.6-flash',
     name='data_discovery_agent',
     description='Agent responsible for scraping the internet and discovering the data sources for the requested information.',
     instruction=get_file_contents('src\\prompts\\dataDiscoveryPrompt.txt'),
     sub_agents=[],
     mode="single_turn",
-    tools=[AgentTool(agent=google_search_agent), map_site_urls, scrape_page_data, call_rest_api, save_data]
+    tools=[AgentTool(agent=google_search_agent), map_site_urls, scrape_page_data, call_rest_api, cache_data, get_cache_schema]
 )
