@@ -6,6 +6,8 @@ from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
 from firecrawl import Firecrawl
 from pympler import asizeof
+from src.agents import agentUtil
+
 
 fc = Firecrawl(api_key=str(os.environ.get("FIRECRAWL_API_KEY")))
 
@@ -231,11 +233,6 @@ def get_cache_schema(cache_name: str) -> dict:
     return {"success": True, "schema": schema.to_dict(orient="records")}
 
 
-def get_file_contents(file_ref):
-    with open(file_ref, "r", encoding="utf-8") as file:
-        return file.read()
-
-
 def get_db_path(cache_name: str) -> str:
     """
      Creates file cache dir and returns absolute path to the db file.
@@ -266,7 +263,7 @@ data_discovery_agent = Agent(
     model='gemini-3.6-flash',
     name='data_discovery_agent',
     description='Agent responsible for scraping the internet and discovering the data sources for the requested information.',
-    instruction=get_file_contents('src\\prompts\\dataDiscoveryPrompt.txt'),
+    instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryPrompt.txt'),
     sub_agents=[],
     mode="single_turn",
     tools=[AgentTool(agent=google_search_agent), map_site_urls, scrape_page_data, call_rest_api, cache_data, get_cache_schema]
