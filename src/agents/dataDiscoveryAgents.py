@@ -1,4 +1,4 @@
-import os, json, httpx, duckdb, logging
+import os, json, httpx, logging
 from typing import Any, Optional
 from google.adk.agents.llm_agent import Agent
 from google.adk.tools.tool_context import ToolContext
@@ -61,7 +61,7 @@ def truncate_data_response(response_data) -> dict | list:
 
 
 def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
-    body_json: Optional[str] = None, ) -> dict:
+    body_json: Optional[str] = None) -> dict:
     """Makes a generic HTTP/REST API request to any specified URL. Use this tool to fetch truncated data from an external REST API endpoint.
     Once a valid response is found, continue to caching.
     
@@ -201,35 +201,6 @@ def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET",
         return {"success": False, "error": str(e)}
 
 
-def get_cache_schema(cache_name: str) -> dict:
-    """After cache has data, but before it can be queried, use this tool to detect cache schema to query against.
-
-    Args:
-        cache_name: Index for the data.
-
-    Returns:
-        dictionary containing schema information
-    """
-    db_path = get_db_path(cache_name)
-
-    with duckdb.connect(db_path) as con:
-        schema = con.execute(f"DESCRIBE {cache_name}").fetchdf()
-    if schema is None:
-        return {"success": False, "error": f"Failed to find cache with name {cache_name}, create and load data into cache with cache_data operation."}
-    return {"success": True, "schema": schema.to_dict(orient="records")}
-
-
-def get_db_path(cache_name: str) -> str:
-    """
-     Creates file cache dir and returns absolute path to the db file.
-    """
-    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    cache_dir = os.path.join(project_root, "resultCache")
-    os.makedirs(cache_dir, exist_ok=True)
-
-    file_name = cache_name if cache_name.endswith(".json") else f"{cache_name}.json"
-    return os.path.join(cache_dir, file_name)
-
 # print(get_cache_schema("test_pokemon"))
 # print(call_rest_api("https://dattebayo-api.onrender.com/characters?page=1&limit=5", "GET"))
 # print(truncate_data_response(json.loads('[{"_score":133.05072,"id":16568,"api_model":"artworks","api_link":"https://api.artic.edu/api/v1/artworks/16568","is_boosted":true,"title":"Water Lilies","thumbnail":{"lqip":"data:image/gif;base64,R0lGODlhBQAFAPQAAEZcaFFfdVtqbk9ldFBlcVFocllrcFlrd11rdl9sdFZtf15wcWV0d2R2eGByfmd6eGl6e2t9elZxiGF4kWB4kmJ9kGJ8lWeCkWSAnQAAAAAAAAAAAAAAAAAAAAAAAAAAACH5BAAAAAAALAAAAAAFAAUAAAUVoJBADXI4TLRMWHU9hmRRCjAURBACADs=","width":8808,"height":8460,"alt_text":"Painting of a pond seen up close spotted with thickly painted pink and white water lilies and a shadow across the top third of the picture."},"timestamp":"2026-12-13T23:27:38-06:00"},{"_score":123.271935,"id":16571,"api_model":"artworks","api_link":"https://api.artic.edu/api/v1/artworks/16571","is_boosted":true,"title":"Arrival of the Normandy Train, Gare Saint-Lazare","thumbnail":{"lqip":"data:image/gif;base64,R0lGODlhBwAFAPUAADU8QkROS0ZPU0hSVk1YXVFWUlBXXlFaWVNcWFFkV1plVVtjWmBnWmFqXmRrX05ZYFFaYlljbF5qbGNsY2ZydmlzdWRxeGdze2l1fWx3fG16enJ4fH+KioWOkZeam5yjqZ2lqrG1ubS6vwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACH5BAAAAAAALAAAAAAHAAUAAAYhQIKmYslQDoONp8ORBECi0OfyKEAMmAhAgFhMHA2GIhEEADs=","width":6786,"height":5092,"alt_text":"Loosely painted image of an open-air train station. On the right, a parked train gives off an enormous plumb of white smoke, making the scene look as though it were full of clouds. A huddled mass of barely discernible people crowd around the train on both sides of the tracks. Blue, green, and gray tones dominate."},"timestamp":"2026-12-14T03:31:26-06:00"}]')))
@@ -246,11 +217,11 @@ google_search_agent = Agent(
 )
 
 data_discovery_agent = Agent(
-    model='gemini-3.6-flash',
     name='data_discovery_agent',
+    model='gemini-3.6-flash',
     description='Agent responsible for scraping the internet and discovering the data sources for the requested information.',
     instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryPrompt.txt'),
     sub_agents=[],
     mode="single_turn",
-    tools=[AgentTool(agent=google_search_agent), call_rest_api, cache_data, get_cache_schema]
+    tools=[AgentTool(agent=google_search_agent), call_rest_api, cache_data, agentUtil.get_cache_schema]
 )
