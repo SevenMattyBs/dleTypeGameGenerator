@@ -36,38 +36,29 @@ def scrape_page_data(url: str) -> dict[str, Any]:
     return {"url": url, "markdown": doc}
 
 
-def truncate_data_response(response_data, limit=2) -> Any:
-    list_key = None
-    list_response = None
-
-    # if response is already list, truncate it, else find nested list and assume data is there
-    if isinstance(response_data, list):
-        list_response = response_data
-    if isinstance(response_data, dict):
-        for key, value in response_data.items():
-            if isinstance(value, list):
-                list_response = value
-                list_key = key
-
-    if list_response is None:
-        return response_data, 0
-
-    # Truncate to limit and remove fields which have too much data
-    original_size = len(list_response)
-    if len(list_response) > limit:
-        list_response = list_response[:limit]
-    for result in list_response:
-        if isinstance(result, dict):
-            for key, value in result.items():
-                size = asizeof.asizeof(value)
-                result[key] = f"TRUNCATED - original: {size}B"
-
-    if list_key:
-        response_data[list_key] = list_response
-    else:
-        response_data = list_response
+# Truncate to limit and remove fields which have too much data
+def truncate_data_response(response_data) -> dict | list:
     
-    return response_data, original_size
+    if isinstance(response_data, list):
+        size = len(response_data)
+        if isinstance(response_data[0], str):
+            response_data = [f"originalLength - {size}"]
+        else:
+            response_data = [truncate_data_response(response_data[0])]
+            response_data.append({"originalLength": size})
+    elif isinstance(response_data, dict):
+        for key, value in response_data.items():
+            if isinstance(value, list) or isinstance(value, dict):
+                response_data[key] = truncate_data_response(value)
+            else:
+                size = asizeof.asizeof(value)
+                if not isinstance(value, str) or len(value) < len(f"TRUNCATED - original: {size}"):
+                    continue
+                else:
+                    response_data[key] = f"TRUNCATED - original: {size}B"
+    
+    return response_data
+
 
 def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
     body_json: Optional[str] = None, ) -> dict:
@@ -89,6 +80,7 @@ def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = N
         json or text body.
     """
     return call_rest_api_unsafe(url, method, headers_json, query_params_json, body_json, True)
+
 
 def call_rest_api_unsafe(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
     body_json: Optional[str] = None, truncate_response: bool = False) -> dict:
@@ -118,27 +110,21 @@ def call_rest_api_unsafe(url: str, method: str = "GET", headers_json: Optional[s
             except ValueError:
                 return {"status_code": "500", "ok": False, "error": "API did not return valid json response, look elseware."}
 
-        logging.debug(f"call_rest_api: full response: {response_data}")
+        # logging.debug(f"call_rest_api: full response: {response_data}")
 
         # compress response to not blow up context if called from AI
         if truncate_response:
-            limit = 2
-            response_data, original_size = truncate_data_response(response_data, limit)
-            if original_size > limit:
-                return {
-                    "status_code": response.status_code,
-                    "ok": response.is_success,
-                    "data": response_data,
-                    "truncated": True,
-                    "metadata": f"Result is trunctated to {limit} responses - original size {original_size}, use this as a guide for caching the remaining data."
-                }
-            else: 
-                return {
-                    "status_code": response.status_code,
-                    "ok": response.is_success,
-                    "data": response_data,
-                    "metadata": "Use this as a guide for caching the remaining data."
-                }
+
+            # AI shouldnt care about the actual values themselves so long as it has access to the template
+            # and the ammount of data that is available
+            response_data = truncate_data_response(response_data)
+            return {
+                "status_code": response.status_code,
+                "ok": response.is_success,
+                "data": response_data,
+                "truncated": True,
+                "metadata": f"Result is trunctated to 1 responses per list. Original size per list is listed as an element in list. Use this as a guide for caching the remaining data."
+            }
 
         return {
             "status_code": response.status_code,
@@ -244,12 +230,12 @@ def get_db_path(cache_name: str) -> str:
     file_name = cache_name if cache_name.endswith(".json") else f"{cache_name}.json"
     return os.path.join(cache_dir, file_name)
 
+# print(get_cache_schema("test_pokemon"))
+# print(call_rest_api("https://dattebayo-api.onrender.com/characters?page=1&limit=5", "GET"))
+# print(truncate_data_response(json.loads('[{"_score":133.05072,"id":16568,"api_model":"artworks","api_link":"https://api.artic.edu/api/v1/artworks/16568","is_boosted":true,"title":"Water Lilies","thumbnail":{"lqip":"data:image/gif;base64,R0lGODlhBQAFAPQAAEZcaFFfdVtqbk9ldFBlcVFocllrcFlrd11rdl9sdFZtf15wcWV0d2R2eGByfmd6eGl6e2t9elZxiGF4kWB4kmJ9kGJ8lWeCkWSAnQAAAAAAAAAAAAAAAAAAAAAAAAAAACH5BAAAAAAALAAAAAAFAAUAAAUVoJBADXI4TLRMWHU9hmRRCjAURBACADs=","width":8808,"height":8460,"alt_text":"Painting of a pond seen up close spotted with thickly painted pink and white water lilies and a shadow across the top third of the picture."},"timestamp":"2026-12-13T23:27:38-06:00"},{"_score":123.271935,"id":16571,"api_model":"artworks","api_link":"https://api.artic.edu/api/v1/artworks/16571","is_boosted":true,"title":"Arrival of the Normandy Train, Gare Saint-Lazare","thumbnail":{"lqip":"data:image/gif;base64,R0lGODlhBwAFAPUAADU8QkROS0ZPU0hSVk1YXVFWUlBXXlFaWVNcWFFkV1plVVtjWmBnWmFqXmRrX05ZYFFaYlljbF5qbGNsY2ZydmlzdWRxeGdze2l1fWx3fG16enJ4fH+KioWOkZeam5yjqZ2lqrG1ubS6vwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACH5BAAAAAAALAAAAAAHAAUAAAYhQIKmYslQDoONp8ORBECi0OfyKEAMmAhAgFhMHA2GIhEEADs=","width":6786,"height":5092,"alt_text":"Loosely painted image of an open-air train station. On the right, a parked train gives off an enormous plumb of white smoke, making the scene look as though it were full of clouds. A huddled mass of barely discernible people crowd around the train on both sides of the tracks. Blue, green, and gray tones dominate."},"timestamp":"2026-12-14T03:31:26-06:00"}]')))
 
 # 1. Dedicated sub-agent that ONLY uses google_search - Restriction from ADK, cannot provide google_search built in tool directly
 # no idea why...
-
-# print(get_cache_schema("test_pokemon"))
-# print(call_rest_api("https://dattebayo-api.onrender.com/characters?page=1&limit=5", "GET"))
 
 google_search_agent = Agent(
     name="google_search_agent",
@@ -266,5 +252,5 @@ data_discovery_agent = Agent(
     instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryPrompt.txt'),
     sub_agents=[],
     mode="single_turn",
-    tools=[AgentTool(agent=google_search_agent), map_site_urls, scrape_page_data, call_rest_api, cache_data, get_cache_schema]
+    tools=[AgentTool(agent=google_search_agent), call_rest_api, cache_data, get_cache_schema]
 )
