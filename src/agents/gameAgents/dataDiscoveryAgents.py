@@ -6,7 +6,7 @@ from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
 from firecrawl import Firecrawl
 from pympler import asizeof
-from src.agents import agentUtil
+from agents.util import agentUtil
 
 
 fc = Firecrawl(api_key=str(os.environ.get("FIRECRAWL_API_KEY")))
@@ -157,7 +157,7 @@ def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET",
         return {"success": False, "error": "both cache_name and url are required to save data"}
 
     try:
-        file_path = get_db_path(cache_name)
+        file_path = agentUtil.get_db_path(cache_name)
         query_result = call_rest_api_unsafe(url, method, headers_json, query_params_json, body_json)
         
         # Do not want to initialize DB before we know we have data to store
@@ -220,7 +220,7 @@ data_discovery_agent = Agent(
     name='data_discovery_agent',
     model='gemini-3.6-flash',
     description='Agent responsible for scraping the internet and discovering the data sources for the requested information.',
-    instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryPrompt.txt'),
+    instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryPrompt.md'),
     sub_agents=[],
     mode="single_turn",
     tools=[AgentTool(agent=google_search_agent), call_rest_api, cache_data, agentUtil.get_cache_schema]
