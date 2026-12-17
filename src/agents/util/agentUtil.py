@@ -1,5 +1,7 @@
 import duckdb, os, json
 from typing import Any
+from pympler import asizeof
+
 
 def get_file_contents(file_ref):
     with open(file_ref, "r", encoding="utf-8") as file:
@@ -53,6 +55,51 @@ def get_cache_results(cache_name: str) -> dict:
     first_result = data[0] if isinstance(data, list) else data
     return {"success": True, "result": first_result}
 
+
+# Truncate to limit and remove fields which have too much data
+def truncate_data_response(response_data, truncate_length=-1) -> dict | list:
+
+    if isinstance(response_data, list):
+        size = len(response_data)
+        if isinstance(response_data[0], str):
+            response_data = [f"originalLength - {size}"]
+        else:
+            response_data = [truncate_data_response(response_data[0], truncate_length)]
+            response_data.append({"originalLength": size})
+    
+    elif isinstance(response_data, dict):
+        for key, value in response_data.items():
+            if isinstance(value, (list, dict)):
+                response_data[key] = truncate_data_response(value, truncate_length)
+            else:
+                size = asizeof.asizeof(value)
+                if not isinstance(value, str) or len(value) < len(f"TRUNCATED - original: {size}"):
+                    continue
+                else:
+                    if truncate_length != -1:
+                        response_data[key] = f"Result too long, TRUNCATED to {truncate_length} bytes - {value[:truncate_length]}"
+                    else:
+                        response_data[key] = f"TRUNCATED - original: {size}B"
+
+    return response_data
+
+
+def sample_data_from_cache(cache_name: str):
+    """Sample the result of the cache. Any results longer than 300 chars are truncated.
+
+    Args:
+        cache_name: Index for the data.
+
+    Returns:
+        dictionary containing if the operation succeeded and other metadata.
+    """
+    result = get_cache_results(cache_name)
+    if result["success"] is False:
+        return result
+
+    return truncate_data_response(result, 300)
+
+
 def get_db_path(cache_name: str) -> str:
     """
      Creates file cache dir and returns absolute path to the db file.
@@ -63,3 +110,17 @@ def get_db_path(cache_name: str) -> str:
 
     file_name = cache_name if cache_name.endswith(".json") else f"{cache_name}.json"
     return os.path.join(cache_dir, file_name)
+
+def get_game_metadata_path(cache_name: str, metadata_file_name: str) -> str:
+    """
+     Creates file cache dir and returns absolute path to the db file.
+    """
+    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    
+    cache_dir = os.path.join(project_root, "gameMetadata")
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_metadata_dir = os.path.join(project_root, f"{cache_name}_game_metadata")
+    os.makedirs(cache_dir, exist_ok=True)
+
+    file_name = metadata_file_name if metadata_file_name.endswith(".json") else f"{metadata_file_name}.json"
+    return os.path.join(cache_dir, cache_metadata_dir, file_name)
