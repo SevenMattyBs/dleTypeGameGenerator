@@ -1,7 +1,7 @@
 import os, json, httpx, logging
 from google.adk.agents.llm_agent import Agent
 from google.adk.tools.agent_tool import AgentTool
-from agents.util import agentUtil
+from src.agents.util import agentUtil
 
 
 game_data_agent = Agent(

@@ -1,7 +1,6 @@
 from google.adk.agents.llm_agent import Agent
-from agents.gameAgents import dataDiscoveryAgents, gameDataAgent
-from agents.util import agentUtil
-
+from src.agents.gameAgents import dataDiscoveryAgents, gameDataAgent
+from src.agents.util import agentUtil
 
 root_agent = Agent(
     model='gemini-3.5-flash',

@@ -6,7 +6,8 @@ from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
 from firecrawl import Firecrawl
 from pympler import asizeof
-from agents.util import agentUtil
+import numpy as np
+from src.agents.util import agentUtil
 
 
 fc = Firecrawl(api_key=str(os.environ.get("FIRECRAWL_API_KEY")))
@@ -37,26 +38,31 @@ def scrape_page_data(url: str) -> dict[str, Any]:
 
 
 # Truncate to limit and remove fields which have too much data
-def truncate_data_response(response_data) -> dict | list:
-    
+def truncate_data_response(response_data, truncate_length=-1) -> dict | list:
+    if isinstance(response_data, np.ndarray):
+        response_data = response_data.tolist()
+
     if isinstance(response_data, list):
         size = len(response_data)
         if isinstance(response_data[0], str):
             response_data = [f"originalLength - {size}"]
         else:
-            response_data = [truncate_data_response(response_data[0])]
+            response_data = [truncate_data_response(response_data[0], truncate_length)]
             response_data.append({"originalLength": size})
     elif isinstance(response_data, dict):
         for key, value in response_data.items():
-            if isinstance(value, list) or isinstance(value, dict):
-                response_data[key] = truncate_data_response(value)
+            if isinstance(value, (list, dict, np.ndarray)):
+                response_data[key] = truncate_data_response(value, truncate_length)
             else:
                 size = asizeof.asizeof(value)
                 if not isinstance(value, str) or len(value) < len(f"TRUNCATED - original: {size}"):
                     continue
                 else:
-                    response_data[key] = f"TRUNCATED - original: {size}B"
-    
+                    if truncate_length != -1:
+                        response_data[key] = f"Result too long, TRUNCATED to {truncate_length} bytes - {value[:truncate_length]}"
+                    else:
+                        response_data[key] = f"TRUNCATED - original: {size}B"
+
     return response_data
 
 
@@ -135,6 +141,22 @@ def call_rest_api_unsafe(url: str, method: str = "GET", headers_json: Optional[s
         return {"status_code": None, "ok": False, "error": str(e)}
 
 
+def sample_data_from_cache(cache_name: str):
+    """Sample the result of the cache. Any results longer than 300 chars are truncated.
+
+    Args:
+        cache_name: Index for the data.
+
+    Returns:
+        dictionary containing if the operation succeeded and other metadata.
+    """
+    result = agentUtil.get_cache_results(cache_name, 1)
+    if result["success"] is False:
+        return result
+
+    return truncate_data_response(result, 300)
+
+
 def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
     body_json: Optional[str] = None) -> dict:
     """Save the queried data in a standard format for downstream reads. This method will extend any existing data
@@ -204,7 +226,6 @@ def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET",
 # print(get_cache_schema("test_pokemon"))
 # print(call_rest_api("https://dattebayo-api.onrender.com/characters?page=1&limit=5", "GET"))
 # print(truncate_data_response(json.loads('[{"_score":133.05072,"id":16568,"api_model":"artworks","api_link":"https://api.artic.edu/api/v1/artworks/16568","is_boosted":true,"title":"Water Lilies","thumbnail":{"lqip":"data:image/gif;base64,R0lGODlhBQAFAPQAAEZcaFFfdVtqbk9ldFBlcVFocllrcFlrd11rdl9sdFZtf15wcWV0d2R2eGByfmd6eGl6e2t9elZxiGF4kWB4kmJ9kGJ8lWeCkWSAnQAAAAAAAAAAAAAAAAAAAAAAAAAAACH5BAAAAAAALAAAAAAFAAUAAAUVoJBADXI4TLRMWHU9hmRRCjAURBACADs=","width":8808,"height":8460,"alt_text":"Painting of a pond seen up close spotted with thickly painted pink and white water lilies and a shadow across the top third of the picture."},"timestamp":"2026-12-13T23:27:38-06:00"},{"_score":123.271935,"id":16571,"api_model":"artworks","api_link":"https://api.artic.edu/api/v1/artworks/16571","is_boosted":true,"title":"Arrival of the Normandy Train, Gare Saint-Lazare","thumbnail":{"lqip":"data:image/gif;base64,R0lGODlhBwAFAPUAADU8QkROS0ZPU0hSVk1YXVFWUlBXXlFaWVNcWFFkV1plVVtjWmBnWmFqXmRrX05ZYFFaYlljbF5qbGNsY2ZydmlzdWRxeGdze2l1fWx3fG16enJ4fH+KioWOkZeam5yjqZ2lqrG1ubS6vwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACH5BAAAAAAALAAAAAAHAAUAAAYhQIKmYslQDoONp8ORBECi0OfyKEAMmAhAgFhMHA2GIhEEADs=","width":6786,"height":5092,"alt_text":"Loosely painted image of an open-air train station. On the right, a parked train gives off an enormous plumb of white smoke, making the scene look as though it were full of clouds. A huddled mass of barely discernible people crowd around the train on both sides of the tracks. Blue, green, and gray tones dominate."},"timestamp":"2026-12-14T03:31:26-06:00"}]')))
-
 # 1. Dedicated sub-agent that ONLY uses google_search - Restriction from ADK, cannot provide google_search built in tool directly
 # no idea why...
 
@@ -216,6 +237,14 @@ google_search_agent = Agent(
     tools=[google_search],
 )
 
+verify_result_agent = Agent(
+    name="verify_result_agent",
+    model="gemini-3.5-flash",
+    description="Verifies the results of the cache, and instructs if the data found is within acceptable scope.",
+    instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryReviewPrompt.md'),
+    tools=[sample_data_from_cache],
+)
+
 data_discovery_agent = Agent(
     name='data_discovery_agent',
     model='gemini-3.6-flash',
@@ -223,5 +252,5 @@ data_discovery_agent = Agent(
     instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryPrompt.md'),
     sub_agents=[],
     mode="single_turn",
-    tools=[AgentTool(agent=google_search_agent), call_rest_api, cache_data, agentUtil.get_cache_schema]
+    tools=[AgentTool(agent=google_search_agent), AgentTool(agent=verify_result_agent), call_rest_api, cache_data]
 )
