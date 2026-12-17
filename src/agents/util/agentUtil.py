@@ -1,4 +1,4 @@
-import duckdb, os
+import duckdb, os, json
 from typing import Any
 
 def get_file_contents(file_ref):
@@ -24,8 +24,8 @@ def get_cache_schema(cache_name: str) -> dict:
     return {"success": True, "schema": schema.to_dict(orient="records")}
 
 
-def get_cache_results(cache_name: str, limit: int) -> dict[str, Any]:
-    """Query and return the first row of data from the specified DuckDB cache.
+def get_cache_results(cache_name: str) -> dict:
+    """Read and return the first item from the specified cache file.
 
     Args:
         cache_name: Index for the data.
@@ -35,15 +35,23 @@ def get_cache_results(cache_name: str, limit: int) -> dict[str, Any]:
     """
     db_path = get_db_path(cache_name)
 
-    with duckdb.connect(db_path) as con:
-        result = con.execute(f"SELECT * FROM {cache_name} LIMIT {limit}").fetchdf()
-    if result is None or result.empty:
+    try:
+        with open(db_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
         return {
             "success": False,
-            "error": f"Failed to find any data in cache with name {cache_name}, create and load data into cache with cache_data operation.",
+            "error": f"Failed to find cache with name {cache_name}, create and load data into cache with cache_data operation.",
         }
-    return {"success": True, "result": result.to_dict(orient="records")}
 
+    if not data:
+        return {
+            "success": False,
+            "error": f"Cache {cache_name} is empty.",
+        }
+
+    first_result = data[0] if isinstance(data, list) else data
+    return {"success": True, "result": first_result}
 
 def get_db_path(cache_name: str) -> str:
     """

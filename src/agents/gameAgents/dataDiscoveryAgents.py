@@ -150,7 +150,7 @@ def sample_data_from_cache(cache_name: str):
     Returns:
         dictionary containing if the operation succeeded and other metadata.
     """
-    result = agentUtil.get_cache_results(cache_name, 1)
+    result = agentUtil.get_cache_results(cache_name)
     if result["success"] is False:
         return result
 
