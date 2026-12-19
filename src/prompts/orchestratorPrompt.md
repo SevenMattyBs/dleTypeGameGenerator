@@ -1,1 +1,1 @@
-Your job is to delegate work to your data discovery tools based on the user request.
+Your job is to delegate work to your available tooling based on the user request.

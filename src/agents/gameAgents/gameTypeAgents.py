@@ -1,36 +1,95 @@
-import os, json, httpx, logging
+import json, math
 from google.adk.agents.llm_agent import Agent
-from google.adk.tools.agent_tool import AgentTool
-from src.agents.util import agentUtil
+from agents.util import agentUtil
+from collections import Counter, defaultdict
+from typing import Any
 
 
+def _flatten_entry(entry: dict[str, Any], parent_key: str = "", sep: str = "/") -> dict[str, Any]:
+    """Recursively flattens nested dicts using `sep`, keeping lists intact."""
+    items = {}
+    for k, v in entry.items():
+        new_key = f"{parent_key}{sep}{k}" if parent_key else k
+        if isinstance(v, dict):
+            items.update(_flatten_entry(v, new_key, sep=sep))
+        else:
+            items[new_key] = v
+    return items
 
-def save_game_metadata(cache_name: str, game_type: str, game_metadata: dict) -> dict:
 
-    file_path = agentUtil.get_game_metadata_path(cache_name, game_type)
+def _make_hashable(value: Any) -> Any:
+    """Serializes lists into hashable strings while preserving element order."""
+    if isinstance(value, list):
+        return json.dumps(value, sort_keys=True)
+    return value
 
-    return {"success": True, "result": "metadata is successfully saved"}
+
+def score_dataset_fields(cache_name: str) -> dict[str, float]:
+    """
+    Scores every field in a cached dataset from 0.0 to 1.0 using normalized Shannon entropy.
+
+    0.0 means all entries share the exact same value (useless as a clue).
+    1.0 means every entry has a unique value (e.g., IDs or names).
+    Mid-range scores indicate varied, well-distributed attributes ideal for guessing-game columns.
+
+    Args:
+        cache_name: The cache key passed to get_cache_results to load the dataset.
+
+    Returns:
+        A dict mapping flattened field paths (e.g., "base/HP") to their [0.0, 1.0] entropy score.
+    """
+    dataset: list[dict[str, Any]] = agentUtil.get_cache_results(cache_name)["results"]
+    n = len(dataset)
+    if n <= 1:
+        return {}
+
+    flattened_entries = [_flatten_entry(entry) for entry in dataset]
+    all_keys = {key for entry in flattened_entries for key in entry}
+
+    field_values: dict[str, list[Any]] = defaultdict(list)
+    for entry in flattened_entries:
+        for key in all_keys:
+            field_values[key].append(_make_hashable(entry.get(key)))
+
+    log_n = math.log2(n)
+    scores: dict[str, float] = {}
+
+    for key, values in field_values.items():
+        counts = Counter(values)
+        entropy = -sum((c / n) * math.log2(c / n) for c in counts.values())
+        scores[key] = round(entropy / log_n, 4)
+
+    return scores
     
 
 def save_attribute_game_metadata(cache_name: str, game_metadata: dict) -> dict:
+    """
+    Saves the attribute game metadata. This will be used downstream to contruct the actual game out of.
 
-    # TODO - fill out this game metadata from the parameters of this function call
-    # and provide it to the agent.
-    # Function of cached data -> game metadat
-    # ? post process function of the agent which programmatically creates the actual game data
+    Args:
+        cache_name: cache name to save metadata for.
+        game_metadata: {
+            "columns": [
+                {
+                    "data_path": "path/to/data",
+                    "data_type": "datatype",
+                    "column_title": "Column Name"
+                }
+            ],
+            "hints": ["path/to/hint/1","path/to/hint/2","path/to/hint/3"],
+            "image": "path/to/image",
+            "thumbnail": "path/to/thumbnailImage"
+        }
+    
+    Returns:
+        A dict with execution status and results
+    """
+    file_path = agentUtil.get_game_metadata_path(cache_name, "attribute_game")
+   
+    with open(file_path, "w", encoding="utf-8") as f:
+        json.dump(game_metadata, f, indent=2, ensure_ascii=False)
 
-    game_metadata = {
-        "columns": {
-            "attribute_column": {
-                "data_path": "path_to_data",
-                "data_type": ""
-            }
-        },
-        "hints": ["path.to.hint.1",],
-        "title": "title"
-    }
-
-    return save_game_metadata(cache_name, "attribute_game", game_metadata)
+    return {"success": True, "result": "metadata is successfully saved"}
 
 
 game_data_agent = Agent(
@@ -47,14 +106,13 @@ game_data_agent = Agent(
 notes to self:
 Thinking we can give it access to the first entry like with the review agent. Then require it to provide a list of
 paths to the attributes it wants to use, probably 6-10 attributes. 
-
 """
 attribute_guessing_game_agent = Agent(
     name='attribute_guessing_game_agent',
     model='gemini-3.6-flash',
-    description='Agent responsible for finding data which are good for dle style games',
-    instruction=agentUtil.get_file_contents('src\\prompts\\attributeDleGamePrompt.md'),
+    description='Agent responsible for finding data which are good for dle-style games',
+    instruction=agentUtil.get_file_contents('src\\prompts\\gameTypes\\attributeDleGamePrompt.md'),
     sub_agents=[],
     mode="single_turn",
-    tools=[agentUtil.sample_data_from_cache, save_attribute_game_metadata]
+    tools=[agentUtil.sample_data_from_cache, score_dataset_fields, save_attribute_game_metadata]
 )
