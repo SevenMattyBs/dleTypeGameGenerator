@@ -1,4 +1,4 @@
-import duckdb, os, json
+import duckdb, os, json, re, html
 from typing import Any
 from pympler import asizeof
 
@@ -96,8 +96,12 @@ def sample_data_from_cache(cache_name: str):
     result = get_cache_results(cache_name)
     if result["success"] is False:
         return result
-    
-    first_result = result[0] if isinstance(result, list) else result
+
+    records = result.get("results")
+    if isinstance(records, list) and len(records) > 0:
+        first_result = records[0]
+    else:
+        first_result = records
     return truncate_data_response(first_result, 300)
 
 
@@ -123,3 +127,13 @@ def get_game_metadata_path(cache_name: str, metadata_file_name: str) -> str:
 
     file_name = metadata_file_name if metadata_file_name.endswith(".json") else f"{metadata_file_name}.json"
     return os.path.join(cache_metadata_dir, file_name)
+
+
+def clean_html(raw: str) -> str:
+    """Strip citation superscripts, replace <br> with commas, and drop remaining HTML."""
+    if not raw:
+        return ""
+    text = re.sub(r"<sup[^>]*>.*?</sup>", "", raw, flags=re.S)
+    text = re.sub(r"<br\s*/?>", ", ", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip(" ,")

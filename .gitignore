@@ -4,6 +4,7 @@ resultCache/*
 gameMetadata/*
 .vscode
 __pycache__/
+.gemini/
 
 web/src/data/*
 

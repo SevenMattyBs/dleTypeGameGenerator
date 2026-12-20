@@ -1,71 +1,285 @@
 import os, json, httpx, logging
 from typing import Any, Optional
 from google.adk.agents.llm_agent import Agent
-from google.adk.tools.tool_context import ToolContext
 from google.adk.tools import google_search
 from google.adk.tools.agent_tool import AgentTool
-from firecrawl import Firecrawl
 from agents.util import agentUtil
 
+API_URL = os.getenv("MEDIAWIKI_API_URL", "https://en.wikipedia.org/w/api.php")
+WIKI_HEADERS = {
+    # MediaWiki operators expect an identifying User-Agent with contact info. Good Etiquette, and they may 403 us without it.
+    "User-Agent": os.getenv("MEDIAWIKI_USER_AGENT", "DataDiscoveryAgent/0.1 (contact@example.com)")
+}
+MAX_RECORDS = 1000
+BATCH_SIZE = 50  # Safe default for MediaWiki action=query title batches
 
-fc = Firecrawl(api_key=str(os.environ.get("FIRECRAWL_API_KEY")))
 
-def map_site_urls(base_url: str, keyword: str) -> dict[str, Any]:
-    """Map a website to find specific sub-pages matching a keyword. Use for drilling down into information in a website.
+def _cache_data(cache_name: str, cacheable_data: list) -> dict:
+    """Given a list of data, cache it with the provided cache name. Any data already at that cache will be extended with
+    the new data provided in this call."""
+
+    if not isinstance(cacheable_data, list):
+        cacheable_data = [cacheable_data]
+    data_count = len(cacheable_data)
+    logging.debug(f"cache_data: result length {data_count}")
+
+    file_path = agentUtil.get_db_path(cache_name)
+
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            existing_data = json.load(f)
+            if isinstance(existing_data, list):
+                existing_data.extend(cacheable_data)
+                cacheable_data = existing_data
+    except Exception as e:
+        logging.debug(f"No existing data for cache {cache_name}, creating new file: {e}")
+        
+    with open(file_path, "w", encoding="utf-8") as f:
+        json.dump(cacheable_data, f, indent=2, ensure_ascii=False)
+
+    return {
+        "success": True,
+        "message": f"Data successfully saved to cache {cache_name}",
+        "cache_name": cache_name,
+        "entries_saved": data_count,
+        "total_cached_entries": len(cacheable_data),
+    }
+
+def _parse_fandom_infobox(raw_infoboxes: str | None) -> dict[str, str]:
+    """Flatten Fandom's double-encoded pageprops.infoboxes JSON into {label: value}."""
+    if not raw_infoboxes:
+        return {}
+    try:
+        boxes = json.loads(raw_infoboxes)
+    except json.JSONDecodeError:
+        return {}
+
+    fields: dict[str, str] = {}
+    for box in boxes:
+        for block in box.get("data", []):
+            if block.get("type") != "group":
+                continue
+            for item in block.get("data", {}).get("value", []):
+                if item.get("type") == "data":
+                    d = item.get("data", {})
+                    label = agentUtil.clean_html(d.get("label", ""))
+                    value = agentUtil.clean_html(d.get("value", ""))
+                    if label and value:
+                        fields[label] = value
+    return fields
+
+
+def _normalize_wiki_page(page: dict) -> dict:
+    pageprops = page.get("pageprops") or {}
+    return {
+        "pageid": page.get("pageid"),
+        "title": page.get("title"),
+        "ns": page.get("ns"),
+        "url": page.get("fullurl"),
+        "summary": page.get("extract") or pageprops.get("fandomdescription", ""),
+        "attributes": _parse_fandom_infobox(pageprops.get("infoboxes")),
+    }
+
+
+def _discover_wiki_titles(
+    url: str,
+    discovery_mode: str,
+    discovery_query: Optional[str],
+    max_records: int,
+    headers: dict,
+    base_params: dict,
+) -> tuple[list[str], Optional[str]]:
+    """Stage 1: Discover up to max_records page titles using MediaWiki list queries."""
+    mode_map = {
+        "search": ("search", "srsearch", "srlimit", "srcontinue"),
+        "allpages": ("allpages", "apprefix", "aplimit", "apcontinue"),
+        "categorymembers": ("categorymembers", "cmtitle", "cmlimit", "cmcontinue"),
+        "prefixsearch": ("prefixsearch", "pssearch", "pslimit", "psoffset"),
+    }
+    if discovery_mode not in mode_map:
+        return [], f"Unsupported discovery_mode: {discovery_mode}, consult this mode_map {mode_map}"
+
+    list_name, query_param, limit_param, continue_param = mode_map[discovery_mode]
+    titles: list[str] = []
+    continuation: dict = {}
+
+    while len(titles) < max_records:
+        page_limit = min(500, max_records - len(titles))
+        params = {
+            **base_params,
+            "action": "query",
+            "list": list_name,
+            limit_param: str(page_limit),
+            "format": "json",
+            "formatversion": "2",
+            **continuation,
+        }
+        if discovery_query:
+            params[query_param] = discovery_query
+
+        resp = call_rest_api_unsafe(url, "GET", json.dumps(headers) if headers else None, json.dumps(params))
+        if not resp.get("ok"):
+            return [], resp.get("error", "Title discovery request failed")
+
+        payload = resp.get("data") or {}
+        query_block = payload.get("query") or {}
+
+        if discovery_mode == "search":
+            items = query_block.get("search") or []
+            titles.extend(item["title"] for item in items if item.get("title"))
+        elif discovery_mode == "allpages":
+            items = query_block.get("allpages") or []
+            titles.extend(item["title"] for item in items if item.get("title"))
+        elif discovery_mode == "categorymembers":
+            items = query_block.get("categorymembers") or []
+            titles.extend(item["title"] for item in items if item.get("title"))
+        elif discovery_mode == "prefixsearch":
+            items = query_block.get("prefixsearch") or []
+            titles.extend(item["title"] for item in items if item.get("title"))
+
+        cont = payload.get("continue") or {}
+        if continue_param in cont:
+            continuation = {continue_param: cont[continue_param]}
+        elif "continue" in cont:
+            continuation = {"continue": cont["continue"]}
+        else:
+            break
+
+    # Deduplicate while preserving discovery order
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for t in titles:
+        if t not in seen:
+            seen.add(t)
+            deduped.append(t)
+    return deduped[:max_records], None
+
+
+def discover_and_fetch_mediawiki(
+    cache_name: str,
+    url: str,
+    discovery_mode: str = "search",
+    discovery_query: Optional[str] = None,
+    max_records: int = 1000,
+    headers_json: Optional[str] = None,
+    query_params_json: Optional[str] = None,
+    should_cache_results: bool = False,
+) -> dict:
+    """Discover MediaWiki/Fandom titles first, normalize pages in batches, and optionally cache.
+
+    Mirrors call_rest_api conventions: extends any existing JSON list stored at
+    agentUtil.get_db_path(cache_name) when should_cache_results=True. When False,
+    returns a small sample plus discovery/fetch counts to keep agent context bounded.
 
     Args:
-        base_url: The root domain discovered (e.g., "https://callofduty.fandom.com").
-        keyword: Filter term for URLs (e.g., "Modern_Warfare_II").
-    """
-    res = fc.map(url=base_url, search=keyword, limit=15)
-    return {"urls": res.links if hasattr(res, "links") else res}
+        cache_name: Index for the data (used with agentUtil.get_db_path).
+        url: MediaWiki Action API endpoint (e.g., "https://elderscrolls.fandom.com/api.php").
+        discovery_mode: Title discovery mode ("search", "allpages", "categorymembers", "prefixsearch").
+        discovery_query: Query string, prefix, or category title (e.g., "Category:Daedric Princes").
+        max_records: Maximum titles to discover and extract (clamped to 1..1000).
+        headers_json: Optional JSON string of HTTP headers (e.g., '{"User-Agent": "..."}').
+        query_params_json: Optional JSON string of extra MediaWiki query params (e.g., namespace).
+        should_cache_results: If True, writes/extends the cache file and returns status only.
 
-
-def scrape_page_data(url: str) -> dict[str, Any]:
-    """Scrape clean main-content Markdown from a specific URL. Used to get the main content of the site to read from in markdown format.
-
-    Args:
-        url: The exact webpage URL to extract data from.
-    """
-    doc = fc.scrape(url, formats=["markdown"], only_main_content=True)
-    # Cap length to prevent blowing up context on huge wiki tables
-    print('Result from scrape_page_data with query: {}, {}', str, doc)
-
-    # markdown = (doc.markdown or "")[:20000]
-    return {"url": url, "markdown": doc}
-
-
-def call_rest_api(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
-    body_json: Optional[str] = None) -> dict:
-    """Makes a generic HTTP/REST API request to any specified URL. Use this tool to fetch truncated data from an external REST API endpoint.
-    Once a valid response is found, continue to caching.
-    
-    Args:
-        url: The full target endpoint URL (e.g.,
-            "https://api.example.com/v1/items").
-        method: HTTP method to use, only "GET" or "POST".
-        headers_json: Optional JSON string of HTTP headers (e.g., '{"Accept":
-            "application/json"}').
-        query_params_json: Optional JSON string of URL query parameters.
-        body_json: Optional JSON string representing the request payload for POST.
-        timeout_seconds: Request timeout in seconds (defaults to 30).
-    
     Returns:
-        A dictionary containing the HTTP status_code, response headers, and parsed
-        json or text body.
+        Dictionary containing success flag, counts, cache metadata, or sample records.
     """
-    return call_rest_api_unsafe(url, method, headers_json, query_params_json, body_json, True)
+    if not cache_name or not url:
+        return {"success": False, "error": "both cache_name and url are required to save data"}
+
+    bounded_max = max(1, min(max_records, 1000))
+
+    try:
+        headers = json.loads(headers_json) if headers_json else {}
+        base_params = json.loads(query_params_json) if query_params_json else {}
+    except json.JSONDecodeError as e:
+        return {"success": False, "error": f"Invalid JSON in headers_json or query_params_json: {e}"}
+
+    try:
+        discovered_titles, disc_err = _discover_wiki_titles(
+            url=url,
+            discovery_mode=discovery_mode,
+            discovery_query=discovery_query,
+            max_records=bounded_max,
+            headers=headers,
+            base_params=base_params,
+        )
+        if disc_err:
+            return {"success": False, "error": disc_err}
+
+        if not discovered_titles:
+            return {
+                "success": True,
+                "discovered_count": 0,
+                "entries_fetched": 0,
+                "message": "No matching titles discovered",
+                "sample": [] if not should_cache_results else None,
+            }
+
+        normalized_records: list[dict] = []
+        batch_size = 50
+
+        for i in range(0, len(discovered_titles), batch_size):
+            chunk = discovered_titles[i : i + batch_size]
+            params = {
+                **base_params,
+                "action": "query",
+                "titles": "|".join(chunk),
+                "redirects": "1",
+                "prop": "extracts|pageprops|info",
+                "explaintext": "1",
+                "exsectionformat": "plain",
+                "inprop": "url",
+                "format": "json",
+                "formatversion": "2",
+            }
+            resp = call_rest_api_unsafe(url, "GET", json.dumps(headers) if headers else None, json.dumps(params))
+            if not resp.get("ok"):
+                return {
+                    "success": False,
+                    "error": resp.get("error", "Batch page fetch failed"),
+                    "discovered_count": len(discovered_titles),
+                    "entries_fetched_before_error": len(normalized_records),
+                }
+
+            pages = ((resp.get("data") or {}).get("query") or {}).get("pages") or []
+            for page in pages:
+                if not page.get("missing"):
+                    normalized_records.append(_normalize_wiki_page(page))
+
+        data_count = len(normalized_records)
+        logging.debug(f"discover_and_fetch_mediawiki: fetched {data_count} records")
+
+        if not should_cache_results:
+            response_data = agentUtil.truncate_data_response(normalized_records)
+            return {
+                "ok": True,
+                "data": response_data,
+                "truncated": True,
+                "metadata": f"Result is trunctated to 1 responses per list. Original size per list is listed as an element in list. Use this as a guide for caching the remaining data."
+            }
+        else:
+            return _cache_data(cache_name, normalized_records)
+
+    except Exception as e:
+        logging.error(f"discover_and_fetch_mediawiki: error thrown {e}")
+        return {"success": False, "error": str(e)}
 
 
-def call_rest_api_unsafe(url: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
-    body_json: Optional[str] = None, truncate_response: bool = False) -> dict:
-   
+def call_rest_api_unsafe(
+    url: str, 
+    method: str = "GET", 
+    headers_json: Optional[str] = None, 
+    query_params_json: Optional[str] = None,
+    body_json: Optional[str] = None, 
+    truncate_response: bool = False
+) -> dict:
     try:
         headers = json.loads(headers_json) if headers_json else {}
         params = json.loads(query_params_json) if query_params_json else None
         json_body = json.loads(body_json) if body_json else None
 
-        if method.upper() in ["DELETE", "POST", "PATCH"]:
+        if method.upper() not in ["GET", "POST"]:
             return  {"status_code": "403", "ok": False, "error": "This tool only allows for POST and GET methods"}
 
         with httpx.Client(timeout=30) as client:
@@ -110,8 +324,16 @@ def call_rest_api_unsafe(url: str, method: str = "GET", headers_json: Optional[s
         return {"status_code": None, "ok": False, "error": str(e)}
 
 
-def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET", headers_json: Optional[str] = None, query_params_json: Optional[str] = None,
-    body_json: Optional[str] = None) -> dict:
+def call_rest_api(
+    cache_name: str, 
+    url: str,
+    result_path: str, 
+    method: str = "GET", 
+    headers_json: Optional[str] = None, 
+    query_params_json: Optional[str] = None,
+    body_json: Optional[str] = None, 
+    should_cache_results: bool = False
+) -> dict:
     """Save the queried data in a standard format for downstream reads. This method will extend any existing data
         with index cache_name with the new data provided in cache_content if cache already exists for it.
 
@@ -124,6 +346,7 @@ def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET",
         headers_json: Optional JSON string of HTTP headers (e.g., '{"Accept": "application/json"}').
         query_params_json: Optional JSON string of URL query parameters.
         body_json: Optional JSON string representing the request payload for POST.
+        should_cache_results: Detemines whether the function will cache the result or not. If not, function will return a sample of the data. If we are caching, only the status of the caching is returned
 
     Returns:
         dictionary containing if the operation succeeded and other metadata 
@@ -131,8 +354,10 @@ def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET",
     if not cache_name or not url:
         return {"success": False, "error": "both cache_name and url are required to save data"}
 
+    if not should_cache_results:
+        return call_rest_api_unsafe(url, method, headers_json, query_params_json, body_json, True)
+
     try:
-        file_path = agentUtil.get_db_path(cache_name)
         query_result = call_rest_api_unsafe(url, method, headers_json, query_params_json, body_json)
         
         # Do not want to initialize DB before we know we have data to store
@@ -147,33 +372,13 @@ def cache_data(cache_name: str, url: str, result_path: str, method: str = "GET",
                     query_result = query_result[path_seg]
                 else:
                     return {"success": False, "error": f"No data found when following path - {result_path}"}
-
-        data_count = len(query_result)
-        logging.debug(f"cache_data: result length {data_count}")
-        final_data_content = query_result
-        if not isinstance(final_data_content, list):
-            final_data_content = [final_data_content]
-
-        try: 
-            with open(file_path, "r", encoding="utf-8") as f:
-                existing_data = json.load(f)
-                if isinstance(existing_data, list):
-                    final_data_content.extend(existing_data)
-        except Exception as e:
-            print(f"No existing data exists for source, creating new file: {str(e)}")
-            
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(final_data_content, f, indent=2, ensure_ascii=False)
-
-        return {
-            "success": True,
-            "message": f"Data successfully saved to cache {cache_name}",
-            "entries_saved": data_count,
-        }
+                
+        return _cache_data(cache_name, query_result)
     
     except Exception as e:
-        logging.error(f"cache_data: error thrown {e}")
+        logging.error(f"call_rest_api: error thrown {e}")
         return {"success": False, "error": str(e)}
+
 
 
 # print(get_cache_schema("test_pokemon"))
@@ -205,5 +410,5 @@ data_discovery_agent = Agent(
     instruction=agentUtil.get_file_contents('src\\prompts\\dataDiscoveryPrompt.md'),
     sub_agents=[],
     mode="single_turn",
-    tools=[AgentTool(agent=google_search_agent), AgentTool(agent=verify_result_agent), call_rest_api, cache_data]
+    tools=[AgentTool(agent=google_search_agent), AgentTool(agent=verify_result_agent), call_rest_api, discover_and_fetch_mediawiki]
 )
