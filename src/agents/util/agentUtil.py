@@ -57,35 +57,48 @@ def get_cache_results(cache_name: str) -> dict:
 
 
 # Truncate to limit and remove fields which have too much data
-def truncate_data_response(response_data, truncate_length=-1) -> dict | list:
+def truncate_data_response(response_data, truncate_length=400, max_items=3) -> dict | list | str:
+    eff_length = 400 if truncate_length == -1 else truncate_length
 
-    if isinstance(response_data, list):
+    if isinstance(response_data, str):
+        cleaned = clean_html(response_data)
+        if len(cleaned) > eff_length:
+            return f"{cleaned[:eff_length]}... [TRUNCATED - original: {len(cleaned)} chars]"
+        return cleaned
+
+    elif isinstance(response_data, list):
         size = len(response_data)
-        if isinstance(response_data[0], str):
-            response_data = [f"originalLength - {size}"]
-        else:
-            response_data = [truncate_data_response(response_data[0], truncate_length)]
-            response_data.append({"originalLength": size})
-    
+        if size == 0:
+            return []
+
+        sampled = []
+        for item in response_data[:max_items]:
+            sampled.append(truncate_data_response(item, eff_length, max_items))
+
+        if size > max_items:
+            sampled.append({"originalLength": size})
+        return sampled
+
     elif isinstance(response_data, dict):
+        result = {}
         for key, value in response_data.items():
             if isinstance(value, (list, dict)):
-                response_data[key] = truncate_data_response(value, truncate_length)
-            else:
-                size = asizeof.asizeof(value)
-                if not isinstance(value, str) or len(value) < len(f"TRUNCATED - original: {size}"):
-                    continue
+                result[key] = truncate_data_response(value, eff_length, max_items)
+            elif isinstance(value, str):
+                cleaned = clean_html(value)
+                if len(cleaned) > eff_length:
+                    result[key] = f"{cleaned[:eff_length]}... [TRUNCATED - original: {len(cleaned)} chars]"
                 else:
-                    if truncate_length != -1:
-                        response_data[key] = f"Result too long, TRUNCATED to {truncate_length} bytes - {value[:truncate_length]}"
-                    else:
-                        response_data[key] = f"TRUNCATED - original: {size}B"
+                    result[key] = cleaned
+            else:
+                result[key] = value
+        return result
 
     return response_data
 
 
 def sample_data_from_cache(cache_name: str):
-    """Sample the result of the cache. Any results longer than 300 chars are truncated.
+    """Sample the result of the cache. Any results longer than 400 chars are truncated.
 
     Args:
         cache_name: Index for the data.
@@ -99,10 +112,10 @@ def sample_data_from_cache(cache_name: str):
 
     records = result.get("results")
     if isinstance(records, list) and len(records) > 0:
-        first_result = records[0]
+        sample_records = records[:3]
     else:
-        first_result = records
-    return truncate_data_response(first_result, 300)
+        sample_records = records
+    return truncate_data_response(sample_records, 400)
 
 
 def get_db_path(cache_name: str) -> str:

@@ -71,12 +71,13 @@ def _parse_fandom_infobox(raw_infoboxes: str | None) -> dict[str, str]:
 
 def _normalize_wiki_page(page: dict) -> dict:
     pageprops = page.get("pageprops") or {}
+    raw_summary = page.get("extract") or pageprops.get("fandomdescription", "")
     return {
         "pageid": page.get("pageid"),
         "title": page.get("title"),
         "ns": page.get("ns"),
         "url": page.get("fullurl"),
-        "summary": page.get("extract") or pageprops.get("fandomdescription", ""),
+        "summary": raw_summary, # include full summary.
         "attributes": _parse_fandom_infobox(pageprops.get("infoboxes")),
     }
 
@@ -256,7 +257,7 @@ def discover_and_fetch_mediawiki(
                 "ok": True,
                 "data": response_data,
                 "truncated": True,
-                "metadata": f"Result is trunctated to 1 responses per list. Original size per list is listed as an element in list. Use this as a guide for caching the remaining data."
+                "metadata": "Result is truncated to 3 responses per list. Original size per list is listed as an element in list. Use this as a guide for caching the remaining data."
             }
         else:
             return _cache_data(cache_name, normalized_records)
@@ -305,14 +306,14 @@ def call_rest_api_unsafe(
         if truncate_response:
 
             # AI shouldnt care about the actual values themselves so long as it has access to the template
-            # and the ammount of data that is available
+            # and the ammount of data that is available... within reason
             response_data = agentUtil.truncate_data_response(response_data)
             return {
                 "status_code": response.status_code,
                 "ok": response.is_success,
                 "data": response_data,
                 "truncated": True,
-                "metadata": f"Result is trunctated to 1 responses per list. Original size per list is listed as an element in list. Use this as a guide for caching the remaining data."
+                "metadata": "Result is truncated to 3 responses per list. Original size per list is listed as an element in list. Use this as a guide for caching the remaining data."
             }
 
         return {

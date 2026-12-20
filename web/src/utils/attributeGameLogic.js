@@ -1,6 +1,7 @@
-// 1. Safely traverse "/" delimited paths (e.g., "personal/age/Part II" or "images/0")
+// 1. Resolve path from flat map, with fallback to nested traversal if needed
 export function resolvePath(obj, path) {
   if (!obj || !path) return undefined;
+  if (path in obj) return obj[path];
   return path.split('/').reduce((acc, key) => {
     if (acc === null || acc === undefined) return undefined;
     return acc[key];
@@ -22,6 +23,19 @@ export function evaluateGuess(guess, target, columns) {
     if (type === 'string') {
       status = normalize(guessVal) === normalize(targetVal) ? 'correct' : 'incorrect';
     } 
+    else if (type === 'ordered_string' || type === 'orderedString') {
+      const gStr = normalize(Array.isArray(guessVal) ? guessVal[0] : guessVal);
+      const tStr = normalize(Array.isArray(targetVal) ? targetVal[0] : targetVal);
+
+      if (!gStr || !tStr) {
+        status = gStr === tStr && gStr !== '' ? 'correct' : 'incorrect';
+      } else if (gStr === tStr) {
+        status = 'correct';
+      } else {
+        const cmp = tStr.localeCompare(gStr, undefined, { numeric: true, sensitivity: 'base' });
+        status = cmp > 0 ? 'higher' : 'lower'; // target is higher (later) or lower (earlier) in order
+      }
+    }
     else if (type === 'array') {
       const gArr = toArray(guessVal).map(normalize);
       const tArr = toArray(targetVal).map(normalize);

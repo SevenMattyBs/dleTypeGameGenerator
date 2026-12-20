@@ -6,7 +6,7 @@ import HintsPanel from './HintsPanel';
 
 const pickRandom = (data) => data[Math.floor(Math.random() * data.length)];
 
-export default function AttributeGame({ metadata, data }) {
+export default function AttributeGame({ metadata, data, onBack, title }) {
   const [target, setTarget] = useState(() => pickRandom(data));
   const [guesses, setGuesses] = useState([]);
   const [hasWon, setHasWon] = useState(false);
@@ -47,11 +47,44 @@ export default function AttributeGame({ metadata, data }) {
   const guessedLabels = guesses.map((g) => g.label);
 
   return (
-    <div style={{ padding: '20px', fontFamily: 'sans-serif' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-        <h1>Attribute Game</h1>
-        <button onClick={handleReset} style={{ padding: '6px 14px', cursor: 'pointer' }}>
-          Reset
+    <div style={{ padding: '24px', fontFamily: 'var(--sans, sans-serif)', maxWidth: '100%', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          {onBack && (
+            <button
+              onClick={onBack}
+              style={{
+                padding: '8px 16px',
+                cursor: 'pointer',
+                borderRadius: '8px',
+                border: '1px solid var(--border)',
+                background: 'var(--code-bg)',
+                color: 'var(--text-h)',
+                fontWeight: 500,
+                fontSize: '14px',
+              }}
+            >
+              ← Back to Games
+            </button>
+          )}
+          <h1 style={{ margin: 0, fontSize: '28px', color: 'var(--text-h)' }}>
+            {title || 'Attribute Game'}
+          </h1>
+        </div>
+        <button
+          onClick={handleReset}
+          style={{
+            padding: '8px 16px',
+            cursor: 'pointer',
+            borderRadius: '8px',
+            border: '1px solid var(--accent-border)',
+            background: 'var(--accent-bg)',
+            color: 'var(--accent)',
+            fontWeight: 600,
+            fontSize: '14px',
+          }}
+        >
+          Reset Round
         </button>
       </div>
 
