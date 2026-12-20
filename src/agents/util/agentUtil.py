@@ -2,6 +2,7 @@ import duckdb, os, json
 from typing import Any
 from pympler import asizeof
 
+project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 def get_file_contents(file_ref):
     with open(file_ref, "r", encoding="utf-8") as file:
@@ -104,7 +105,6 @@ def get_db_path(cache_name: str) -> str:
     """
      Creates file cache dir and returns absolute path to the db file.
     """
-    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     cache_dir = os.path.join(project_root, "resultCache")
     os.makedirs(cache_dir, exist_ok=True)
 
@@ -115,9 +115,7 @@ def get_db_path(cache_name: str) -> str:
 def get_game_metadata_path(cache_name: str, metadata_file_name: str) -> str:
     """
      Creates file cache dir and returns absolute path to the db file.
-    """
-    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-    
+    """    
     cache_dir = os.path.join(project_root, "gameMetadata")
     os.makedirs(cache_dir, exist_ok=True)
     cache_metadata_dir = os.path.join(cache_dir, f"{cache_name}_game_metadata")

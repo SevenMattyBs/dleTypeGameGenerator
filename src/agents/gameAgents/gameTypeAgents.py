@@ -1,4 +1,4 @@
-import json, math
+import json, math, os
 from google.adk.agents.llm_agent import Agent
 from agents.util import agentUtil
 from collections import Counter, defaultdict
@@ -22,6 +22,21 @@ def _make_hashable(value: Any) -> Any:
     if isinstance(value, list):
         return json.dumps(value, sort_keys=True)
     return value
+
+
+def save_full_data_def(cache_name: str, game_data: dict, meta_data: dict, game_type) -> dict:
+    web_data_path = os.path.join(agentUtil.project_root, "web", "src", "data", f"{cache_name}_{game_type}_full_data.json")
+    
+    full_data = {
+        "metadata": meta_data,
+        "data": game_data,
+        "type": game_type
+    }
+
+    with open(web_data_path, "w", encoding="utf-8") as f:
+            json.dump(full_data, f, indent=2, ensure_ascii=False)
+    
+    return {"success": True}
 
 
 def score_dataset_fields(cache_name: str) -> dict[str, float]:
@@ -60,7 +75,7 @@ def score_dataset_fields(cache_name: str) -> dict[str, float]:
         scores[key] = round(entropy / log_n, 4)
 
     return scores
-    
+
 
 def save_attribute_game_metadata(cache_name: str, game_metadata: dict) -> dict:
     """
@@ -72,13 +87,14 @@ def save_attribute_game_metadata(cache_name: str, game_metadata: dict) -> dict:
             "columns": [
                 {
                     "data_path": "path/to/data",
-                    "data_type": "datatype",
+                    "data_type": "one of array, number, date, or string",
                     "column_title": "Column Name"
                 }
             ],
             "hints": ["path/to/hint/1","path/to/hint/2","path/to/hint/3"],
             "image": "path/to/image",
-            "thumbnail": "path/to/thumbnailImage"
+            "thumbnail": "path/to/thumbnailImage",
+            "label": "path/to/label"
         }
     
     Returns:
@@ -88,6 +104,12 @@ def save_attribute_game_metadata(cache_name: str, game_metadata: dict) -> dict:
    
     with open(file_path, "w", encoding="utf-8") as f:
         json.dump(game_metadata, f, indent=2, ensure_ascii=False)
+
+    # TODO prune any data not being used for the game
+    game_data = agentUtil.get_cache_results(cache_name)["results"]
+
+    # Dont tell the agent, but we will also parse the metadata folder and contruct the actual game data now as well... shhh!
+    save_full_data_def(cache_name, game_data, game_metadata, "attribute")
 
     return {"success": True, "result": "metadata is successfully saved"}
 
